@@ -41,6 +41,7 @@ struct sense_voice_params {
     float temperature_inc = 0.2f;
 
     // vad params
+    bool disable_vad = false;
     float threshold      = 0.5f;
     float neg_threshold = 0.35f;
     int32_t min_speech_duration_ms = 250;
@@ -268,6 +269,7 @@ static bool sense_voice_params_parse(int argc, char ** argv, sense_voice_params 
         else if (arg == "-itn"  || arg == "--use-itn")         { params.use_itn         = true; }
         else if (arg == "-prefix"  || arg == "--use-prefix")   { params.use_prefix      = true; }
         else if (arg == "-repl"    || arg == "--use-repl")     { params.use_repl        = true; }
+        else if (arg == "--no-vad")     { params.disable_vad = true; }
         else {
             fprintf(stderr, "error: unknown argument: %s\n", arg.c_str());
             sense_voice_print_usage(argc, argv, params);
@@ -435,6 +437,46 @@ bool process_audio_file(struct sense_voice_context * ctx, sense_voice_params & p
         return false;
     }
 
+    if (params.disable_vad) {
+        // 不經過 VAD，直接送入 ASR
+        if (!params.no_prints) {
+            fprintf(stderr, "\n");
+            fprintf(stderr, "system_info: n_threads = %d / %d | %s\n",
+                    params.n_threads * params.n_processors, std::thread::hardware_concurrency(), sense_voice_print_system_info());
+            fprintf(stderr, "\n");
+            fprintf(stderr, "%s: processing audio (%d samples, %.5f sec) , %d threads, %d processors, lang = %s...\n",
+                    __func__,  int(pcmf32.size()), float(pcmf32.size()) / sample_rate,
+                    params.n_threads, params.n_processors,
+                    params.language.c_str());
+            ctx->state->duration = float(pcmf32.size()) / sample_rate;
+            fprintf(stderr, "\n");
+        }
+        if (!params.no_timestamps) {
+            printf("[0.00-%.2f] ", float(pcmf32.size()) / sample_rate);
+        }
+        sense_voice_full_params wparams = sense_voice_full_default_params(SENSE_VOICE_SAMPLING_GREEDY);
+        wparams.strategy = (params.beam_size > 1 ) ? SENSE_VOICE_SAMPLING_BEAM_SEARCH : SENSE_VOICE_SAMPLING_GREEDY;
+        wparams.print_progress   = params.print_progress;
+        wparams.print_timestamps = !params.no_timestamps;
+        wparams.language         = params.language.c_str();
+        wparams.n_threads        = params.n_threads;
+        wparams.n_max_text_ctx   = params.max_context >= 0 ? params.max_context : wparams.n_max_text_ctx;
+        wparams.offset_ms        = params.offset_t_ms;
+        wparams.duration_ms      = params.duration_ms;
+        wparams.debug_mode       = params.debug_mode;
+        wparams.greedy.best_of        = params.best_of;
+        wparams.beam_search.beam_size = params.beam_size;
+        wparams.no_timestamps    = params.no_timestamps;
+
+        if (sense_voice_full_parallel(ctx, wparams, pcmf32, pcmf32.size(), params.n_processors) != 0) {
+            fprintf(stderr, "%s: failed to process audio\n", argv[0]);
+            return false;
+        }
+
+        sense_voice_print_output(ctx, params.use_prefix, params.use_itn, false);
+        return true;
+    }
+
     if (!params.no_prints) {
         // print system information
         fprintf(stderr, "\n");
@@ -515,7 +557,9 @@ bool process_audio_file(struct sense_voice_context * ctx, sense_voice_params & p
                         // find an endpoint in speech
                         speech_segment.clear();
                         speech_segment.assign(pcmf32.begin() + current_speech_start, pcmf32.begin() + current_speech_end);
-                        printf("[%.2f-%.2f] ", current_speech_start / (sample_rate * 1.0), current_speech_end / (sample_rate * 1.0));
+                        if (!params.no_timestamps) {
+                            printf("[%.2f-%.2f] ", current_speech_start / (sample_rate * 1.0), current_speech_end / (sample_rate * 1.0));
+                        }
                         if (sense_voice_full_parallel(ctx, wparams, speech_segment, speech_segment.size(), params.n_processors) != 0) {
                             fprintf(stderr, "%s: failed to process audio\n", argv[0]);
                             return false;
@@ -564,7 +608,9 @@ bool process_audio_file(struct sense_voice_context * ctx, sense_voice_params & p
                             // find an endpoint in speech
                             speech_segment.clear();
                             speech_segment.assign(pcmf32.begin() + current_speech_start, pcmf32.begin() + current_speech_end);
-                            printf("[%.2f-%.2f] ", current_speech_start / (sample_rate * 1.0), current_speech_end / (sample_rate * 1.0));
+                            if (!params.no_timestamps) {
+                                printf("[%.2f-%.2f] ", current_speech_start / (sample_rate * 1.0), current_speech_end / (sample_rate * 1.0));
+                            }
                             if (sense_voice_full_parallel(ctx, wparams, speech_segment, speech_segment.size(), params.n_processors) != 0) {
                                 fprintf(stderr, "%s: failed to process audio\n", argv[0]);
                                 return false;
@@ -588,7 +634,9 @@ bool process_audio_file(struct sense_voice_context * ctx, sense_voice_params & p
             }
             speech_segment.clear();
             speech_segment.assign(pcmf32.begin() + current_speech_start, pcmf32.begin() + current_speech_end);
-            printf("[%.2f-%.2f] ", current_speech_start / (sample_rate * 1.0), current_speech_end / (sample_rate * 1.0));
+            if (!params.no_timestamps) {
+                printf("[%.2f-%.2f] ", current_speech_start / (sample_rate * 1.0), current_speech_end / (sample_rate * 1.0));
+            }
             if (sense_voice_full_parallel(ctx, wparams, speech_segment, speech_segment.size(), params.n_processors) != 0) {
                 fprintf(stderr, "%s: failed to process audio\n", argv[0]);
                 return false;
